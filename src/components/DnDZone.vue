@@ -4,6 +4,7 @@ import { onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { toast } from 'vue3-toastify'
 import { useI18nUtils } from '@/composables'
+import { materializeDroppedFiles } from '@/helpers/materializeDroppedFiles'
 import { useAddTorrentStore, useAppStore, useDialogStore, useTorrentStore } from '@/stores'
 
 const { t } = useI18nUtils()
@@ -17,7 +18,7 @@ const dndZoneRef = ref<HTMLDivElement>()
 const queueZoneRef = ref<HTMLDivElement>()
 const downloadZoneRef = ref<HTMLDivElement>()
 const { isOverDropZone: isOverDndZone } = useDropZone(dndZoneRef)
-const { isOverDropZone: isOverQueueZone } = useDropZone(queueZoneRef, { onDrop: onQueueDrop })
+const { isOverDropZone: isOverQueueZone } = useDropZone(queueZoneRef, { onDrop: (files, event) => void onQueueDrop(files, event) })
 const { isOverDropZone: isOverDownloadZone } = useDropZone(downloadZoneRef, { onDrop: (files, event) => void onDownloadDrop(files, event) })
 
 function onDragEnter() {
@@ -69,25 +70,46 @@ function extractPasteData(event: ClipboardEvent): [File[], string[]] {
   return [files, links]
 }
 
-function onQueueDrop(files: File[] | null, event: DragEvent) {
+function showAddError(torrentsCount: number) {
+  toast.error(t('toast.add.error', torrentsCount), { autoClose: 1500 })
+}
+
+async function materializeTorrentFiles(torrentFiles: File[], torrentsCount: number): Promise<File[] | undefined> {
+  if (!torrentFiles.length) return torrentFiles
+
+  try {
+    return await materializeDroppedFiles(torrentFiles)
+  } catch {
+    showAddError(torrentsCount)
+  }
+}
+
+async function onQueueDrop(files: File[] | null, event: DragEvent) {
   if (!checkDropEvent(event)) return
 
   const [torrentFiles, links] = extractDropData(files, event.dataTransfer!)
+  const torrentsCount = torrentFiles.length + links.filter(url => url.trim().length).length
 
-  torrentFiles.forEach(addTorrentStore.pushTorrentToQueue)
+  const materializedFiles = await materializeTorrentFiles(torrentFiles, torrentsCount)
+  if (!materializedFiles) return
+
+  materializedFiles.forEach(addTorrentStore.pushTorrentToQueue)
   links.forEach(addTorrentStore.pushTorrentToQueue)
 
   dialogStore.initAndOpenAddTorrentDialog()
 }
 
-function onDownloadDrop(files: File[] | null, event: DragEvent) {
+async function onDownloadDrop(files: File[] | null, event: DragEvent) {
   if (!checkDropEvent(event)) return
 
   const [torrentFiles, links] = extractDropData(files, event.dataTransfer!)
-
   const torrentsCount = torrentFiles.length + links.filter(url => url.trim().length).length
+
+  const materializedFiles = await materializeTorrentFiles(torrentFiles, torrentsCount)
+  if (!materializedFiles) return
+
   return toast.promise(
-    torrentStore.addTorrents(torrentFiles, links),
+    torrentStore.addTorrents(materializedFiles, links),
     {
       pending: t('toast.add.pending'),
       error: t('toast.add.error', torrentsCount),
